@@ -1,8 +1,10 @@
 import { Redis } from "@upstash/redis";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { EventData, Person } from "./types";
 
 type StoredPerson = { name: string; slots: string[]; pw: string | null; salt: string };
+/** 서버에만 저장하는 약속 데이터 (adminHash는 클라이언트에 내려주지 않음) */
+type StoredEvent = EventData & { adminHash?: string };
 
 const TTL = 60 * 60 * 24 * 30; // 마지막 응답 후 30일 보관
 
@@ -31,17 +33,60 @@ export function hashPw(pw: string, salt: string) {
   return createHash("sha256").update(`${salt}:${pw}`).digest("hex");
 }
 
-export async function saveEvent(ev: EventData) {
+/** 관리 토큰 발급: 원문은 만든 사람에게만 주고, 서버에는 해시만 저장 */
+export function newAdminKey() {
+  const key = randomBytes(16).toString("base64url");
+  return { key, hash: hashAdminKey(key) };
+}
+
+function hashAdminKey(key: string) {
+  return createHash("sha256").update(`admin:${key}`).digest("hex");
+}
+
+export function checkAdminKey(ev: StoredEvent, key: string | null) {
+  if (!ev.adminHash || !key) return false;
+  const a = Buffer.from(hashAdminKey(key), "hex");
+  const b = Buffer.from(ev.adminHash, "hex");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+export async function saveEvent(ev: StoredEvent) {
   if (redis) {
     await redis.set(eKey(ev.id), ev, { ex: TTL });
+    await redis.expire(pKey(ev.id), TTL);
   } else {
     mem.set(eKey(ev.id), ev);
   }
 }
 
+export async function getStoredEvent(id: string): Promise<StoredEvent | null> {
+  if (redis) return (await redis.get<StoredEvent>(eKey(id))) ?? null;
+  return (mem.get(eKey(id)) as StoredEvent) ?? null;
+}
+
 export async function getEvent(id: string): Promise<EventData | null> {
-  if (redis) return (await redis.get<EventData>(eKey(id))) ?? null;
-  return (mem.get(eKey(id)) as EventData) ?? null;
+  const ev = await getStoredEvent(id);
+  if (!ev) return null;
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- adminHash는 응답에서 제외
+  const { adminHash, ...pub } = ev;
+  return pub;
+}
+
+export async function deleteEvent(id: string) {
+  if (redis) await redis.del(eKey(id), pKey(id));
+  else {
+    mem.delete(eKey(id));
+    mem.delete(pKey(id));
+  }
+}
+
+/** 약속 날짜/시간이 바뀌었을 때, 더 이상 없는 칸에 칠한 응답을 정리 */
+export async function prunePeople(id: string, valid: Set<string>) {
+  const raw = await getPeopleRaw(id);
+  for (const p of Object.values(raw)) {
+    const slots = p.slots.filter((s) => valid.has(s));
+    if (slots.length !== p.slots.length) await putPerson(id, { ...p, slots });
+  }
 }
 
 async function getPeopleRaw(id: string): Promise<Record<string, StoredPerson>> {
@@ -85,4 +130,4 @@ export async function deletePerson(id: string, name: string) {
   }
 }
 
-export type { StoredPerson };
+export type { StoredPerson, StoredEvent };

@@ -1,9 +1,10 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
-import { Button, toast, ToastHost } from "./ui";
-import { fmtTimeShort } from "@/lib/types";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { BottomSheet, Button, toast, ToastHost } from "./ui";
+import { fmtTimeShort, slotKey, type Person } from "@/lib/types";
+import { clearAdminKey, setAdminKey } from "@/lib/admin";
 
 const WEEK = ["일", "월", "화", "수", "목", "금", "토"];
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -13,15 +14,40 @@ function todayIso() {
   return iso(new Date());
 }
 
-export default function CreateForm() {
+type EditProps = {
+  eventId: string;
+  adminKey: string;
+  initial: { title: string; dates: string[]; startMin: number; endMin: number };
+  people: Person[];
+};
+
+export default function CreateForm({ edit }: { edit?: EditProps }) {
   const router = useRouter();
-  const [title, setTitle] = useState("");
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [startMin, setStartMin] = useState(9 * 60);
-  const [endMin, setEndMin] = useState(22 * 60);
+  const [title, setTitle] = useState(edit?.initial.title ?? "");
+  const [selected, setSelected] = useState<Set<string>>(() => new Set(edit?.initial.dates));
+  const [startMin, setStartMin] = useState(edit?.initial.startMin ?? 9 * 60);
+  const [endMin, setEndMin] = useState(edit?.initial.endMin ?? 22 * 60);
   const [loading, setLoading] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const search = useSearchParams();
+
+  useEffect(() => {
+    if (!edit && search.get("deleted")) {
+      toast("약속을 삭제했어요");
+      router.replace("/");
+    }
+  }, [edit, search, router]);
 
   const canSubmit = title.trim().length > 0 && selected.size > 0 && startMin < endMin;
+
+  // 수정 시 사라지는 칸에 응답한 사람 수
+  const affected = useMemo(() => {
+    if (!edit) return 0;
+    const valid = new Set<string>();
+    for (const d of selected) for (let m = startMin; m < endMin; m += 30) valid.add(slotKey(d, m));
+    return edit.people.filter((p) => p.slots.some((s) => !valid.has(s))).length;
+  }, [edit, selected, startMin, endMin]);
 
   async function submit() {
     if (!title.trim()) return toast("약속 이름을 입력해주세요");
@@ -29,17 +55,50 @@ export default function CreateForm() {
     if (startMin >= endMin) return toast("끝나는 시간이 시작 시간보다 늦어야 해요");
     setLoading(true);
     try {
+      const payload = JSON.stringify({ title, dates: Array.from(selected), startMin, endMin });
+      if (edit) {
+        const res = await fetch(`/api/events/${edit.eventId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", "x-admin-key": edit.adminKey },
+          body: payload,
+        });
+        const data = await res.json();
+        if (res.status === 403) clearAdminKey(edit.eventId);
+        if (!res.ok) throw new Error(data.error ?? "수정하지 못했어요");
+        router.push(`/e/${edit.eventId}?edited=1`);
+        return;
+      }
       const res = await fetch("/api/events", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title, dates: Array.from(selected), startMin, endMin }),
+        body: payload,
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "만들지 못했어요");
+      if (data.adminKey) setAdminKey(data.id, data.adminKey);
       router.push(`/e/${data.id}?new=1`);
     } catch (e) {
       toast(e instanceof Error ? e.message : "잠시 후 다시 시도해주세요");
       setLoading(false);
+    }
+  }
+
+  async function remove() {
+    if (!edit) return;
+    setDeleting(true);
+    try {
+      const res = await fetch(`/api/events/${edit.eventId}`, { method: "DELETE", headers: { "x-admin-key": edit.adminKey } });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "삭제하지 못했어요");
+      clearAdminKey(edit.eventId);
+      try {
+        localStorage.removeItem(`buster-call:${edit.eventId}`);
+      } catch {}
+      router.replace("/?deleted=1");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "잠시 후 다시 시도해주세요");
+      setDeleting(false);
+      setDeleteOpen(false);
     }
   }
 
@@ -73,7 +132,7 @@ export default function CreateForm() {
               )}
             </span>
           </div>
-          <Calendar selected={selected} onChange={setSelected} />
+          <Calendar selected={selected} onChange={setSelected} initialMonth={edit?.initial.dates[0]} />
         </section>
 
         <section>
@@ -85,14 +144,43 @@ export default function CreateForm() {
           </div>
           <p className="mt-2.5 text-[13px] text-grey-500">30분 단위로 나눠서 받아요</p>
         </section>
+
+        {edit && (
+          <section>
+            <Button variant="danger" size="md" className="w-full" onClick={() => setDeleteOpen(true)}>
+              약속 삭제
+            </Button>
+          </section>
+        )}
       </div>
 
       <div className="h-28 md:h-8" />
       <div className="fixed inset-x-0 bottom-0 z-20 bg-gradient-to-t from-white via-white to-white/0 px-5 pt-6 pb-[max(16px,env(safe-area-inset-bottom))] md:static md:bg-none md:p-0">
+        {edit && affected > 0 && (
+          <p className="mb-3 rounded-2xl bg-[#fff4e5] px-4 py-3 text-[14px] leading-relaxed text-[#b25e00]">
+            빠진 날짜·시간에 칠한 응답이 있어요. 저장하면 <b>{affected}명</b>의 해당 시간이 지워져요.
+          </p>
+        )}
         <Button className="w-full" onClick={submit} loading={loading} disabled={!canSubmit}>
-          약속 만들기
+          {edit ? "수정 완료" : "약속 만들기"}
         </Button>
       </div>
+      {edit && (
+        <BottomSheet open={deleteOpen} onClose={() => !deleting && setDeleteOpen(false)}>
+          <p className="text-[22px] leading-snug font-bold text-grey-900">약속을 삭제할까요?</p>
+          <p className="mt-2 text-[15px] text-grey-600">
+            {edit.people.length > 0 ? `${edit.people.length}명의 응답도 함께 사라지고, ` : ""}되돌릴 수 없어요.
+          </p>
+          <div className="mt-6 flex gap-2">
+            <Button variant="ghost" className="flex-1" onClick={() => setDeleteOpen(false)} disabled={deleting}>
+              취소
+            </Button>
+            <Button variant="danger" className="flex-1" onClick={remove} loading={deleting}>
+              삭제하기
+            </Button>
+          </div>
+        </BottomSheet>
+      )}
       <ToastHost />
     </>
   );
@@ -128,10 +216,14 @@ function TimeSelect({ value, onChange, min, max }: { value: number; onChange: (v
   );
 }
 
-function Calendar({ selected, onChange }: { selected: Set<string>; onChange: (s: Set<string>) => void }) {
+function Calendar({ selected, onChange, initialMonth }: { selected: Set<string>; onChange: (s: Set<string>) => void; initialMonth?: string }) {
   const today = todayIso();
   const [cursor, setCursor] = useState(() => {
     const d = new Date();
+    if (initialMonth && initialMonth > todayIso()) {
+      const [y, m] = initialMonth.split("-").map(Number);
+      return new Date(y, m - 1, 1);
+    }
     return new Date(d.getFullYear(), d.getMonth(), 1);
   });
   const drag = useRef<{ mode: "add" | "remove"; base: Set<string>; touched: Set<string> } | null>(null);

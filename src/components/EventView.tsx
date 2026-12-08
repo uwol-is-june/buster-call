@@ -6,6 +6,7 @@ import Link from "next/link";
 import SlotGrid from "./SlotGrid";
 import { BottomSheet, Button, Logo, Spinner, toast, ToastHost } from "./ui";
 import { fmtDate, fmtDateLong, fmtTime, slotKey, timeSlots, type EventResponse } from "@/lib/types";
+import { adminUrl, getAdminKey, setAdminKey } from "@/lib/admin";
 
 type Me = { name: string; password: string };
 type SaveState = "idle" | "saving" | "saved" | "error";
@@ -24,6 +25,22 @@ export default function EventView() {
   const [active, setActive] = useState<string | null>(null);
   const [shareOpen, setShareOpen] = useState(() => !!search.get("new"));
   const [focusPerson, setFocusPerson] = useState<string | null>(null);
+  const [adminKey, setAdminKeyState] = useState<string | null>(null);
+
+  // 관리 토큰: ?k=로 들어오면 이 브라우저에 저장하고 주소창에서 지움
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const k = url.searchParams.get("k");
+    if (k) setAdminKey(id, k);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- localStorage(외부 저장소)에서 관리 토큰 읽기
+    setAdminKeyState(getAdminKey(id));
+    if (url.searchParams.get("edited")) toast("약속을 수정했어요");
+    if (k || url.searchParams.get("edited")) {
+      url.searchParams.delete("k");
+      url.searchParams.delete("edited");
+      window.history.replaceState(window.history.state, "", url.pathname + url.search);
+    }
+  }, [id]);
 
   const painting = useRef<{ mode: "add" | "remove"; base: Set<string> } | null>(null);
   const mineRef = useRef(mine);
@@ -354,9 +371,18 @@ export default function EventView() {
         <p className="mt-1.5 text-[15px] text-grey-500">
           {fmtTime(ev.startMin)} ~ {fmtTime(ev.endMin)} · {total}명 참여
         </p>
-        <Button variant="secondary" size="md" className="mt-5 w-full md:w-auto" onClick={() => setShareOpen(true)}>
-          <ShareIcon /> 링크 공유하기
-        </Button>
+        <div className="mt-5 flex gap-2">
+          <Button variant="secondary" size="md" className="flex-1 md:flex-none" onClick={() => setShareOpen(true)}>
+            <ShareIcon /> 링크 공유하기
+          </Button>
+          {adminKey && (
+            <Link href={`/e/${id}/edit`} className="flex-1 md:flex-none">
+              <Button variant="ghost" size="md" className="w-full">
+                <EditIcon /> 약속 수정
+              </Button>
+            </Link>
+          )}
+        </div>
       </section>
 
       {/* mobile tabs */}
@@ -382,7 +408,13 @@ export default function EventView() {
         {allPanel}
       </div>
 
-      <ShareSheet open={shareOpen} onClose={() => setShareOpen(false)} title={ev.title} isNew={!!search.get("new")} />
+      <ShareSheet
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+        title={ev.title}
+        isNew={!!search.get("new")}
+        manageUrl={adminKey ? adminUrl(id, adminKey) : null}
+      />
       <ToastHost />
     </main>
   );
@@ -500,17 +532,29 @@ function Empty({ onShare }: { onShare: () => void }) {
   );
 }
 
-function ShareSheet({ open, onClose, title, isNew }: { open: boolean; onClose: () => void; title: string; isNew: boolean }) {
+function ShareSheet({
+  open,
+  onClose,
+  title,
+  isNew,
+  manageUrl,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  isNew: boolean;
+  manageUrl: string | null;
+}) {
   const [url, setUrl] = useState("");
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- window.location은 클라이언트에서만 읽을 수 있음
     setUrl(window.location.origin + window.location.pathname);
   }, [open]);
 
-  async function copy() {
+  async function copy(text = url, done = "링크를 복사했어요") {
     try {
-      await navigator.clipboard.writeText(url);
-      toast("링크를 복사했어요");
+      await navigator.clipboard.writeText(text);
+      toast(done);
     } catch {
       toast("복사하지 못했어요. 직접 선택해서 복사해주세요");
     }
@@ -544,10 +588,23 @@ function ShareSheet({ open, onClose, title, isNew }: { open: boolean; onClose: (
       <p className="mt-2 text-[15px] text-grey-600">링크를 받은 사람은 로그인 없이 바로 시간을 입력할 수 있어요.</p>
       <div className="mt-5 flex items-center gap-2 rounded-2xl bg-grey-100 p-2 pl-4">
         <span className="flex-1 truncate text-[15px] font-medium text-grey-700">{url.replace(/^https?:\/\//, "")}</span>
-        <Button size="sm" variant="secondary" onClick={copy}>
+        <Button size="sm" variant="secondary" onClick={() => copy()}>
           복사
         </Button>
       </div>
+      {manageUrl && (
+        <div className="mt-4 rounded-2xl border border-grey-200 p-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <p className="text-[14px] font-semibold text-grey-800">관리 링크 (나만 보관)</p>
+              <p className="mt-0.5 text-[13px] leading-relaxed text-grey-500">다른 기기에서 약속을 수정·삭제할 때 필요해요. 공유하지 마세요.</p>
+            </div>
+            <Button size="sm" variant="ghost" className="shrink-0" onClick={() => copy(manageUrl, "관리 링크를 복사했어요")}>
+              복사
+            </Button>
+          </div>
+        </div>
+      )}
       <div className="mt-6 flex gap-2">
         <Button variant="ghost" className="flex-1" onClick={onClose}>
           닫기
@@ -570,6 +627,14 @@ function NotFound() {
         <Button>새 약속 만들기</Button>
       </Link>
     </main>
+  );
+}
+
+function EditIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+      <path d="M4 20h4L19 9l-4-4L4 16v4ZM13.5 6.5l4 4" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }
 
