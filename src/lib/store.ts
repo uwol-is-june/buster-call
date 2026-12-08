@@ -4,7 +4,7 @@ import type { EventData, Person } from "./types";
 
 type StoredPerson = { name: string; slots: string[]; pw: string | null; salt: string };
 
-const TTL = 60 * 60 * 24 * 120; // 120일 보관
+const TTL = 60 * 60 * 24 * 30; // 마지막 응답 후 30일 보관
 
 const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
 const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
