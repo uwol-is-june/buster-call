@@ -93,13 +93,13 @@ export function ToastHost() {
 export function Logo({ className = "" }: { className?: string }) {
   return (
     <Link href="/" className={`flex items-center gap-2 ${className}`}>
-      <span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-blue-500">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden>
+      <span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-gradient-to-br from-blue-400 to-blue-700">
+        <svg width="18" height="18" viewBox="0 0 64 64" fill="none" aria-hidden>
           <path
-            d="M13.5 2 5 13.5h6L10 22l9-12h-6.2L13.5 2Z"
+            d="M36.5 8 16 36h14l-3.5 20L48 27H34l2.5-19Z"
             fill="#fff"
             stroke="#fff"
-            strokeWidth="1.2"
+            strokeWidth="2"
             strokeLinejoin="round"
           />
         </svg>
